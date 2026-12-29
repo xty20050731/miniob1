@@ -37,6 +37,10 @@ See the Mulan PSL v2 for more details. */
 
 Table::~Table()
 {
+  // 先销毁存储引擎，关闭数据文件和索引文件
+  engine_.reset();
+
+  // 再关闭 LOB 文件
   if (lob_handler_ != nullptr) {
     delete lob_handler_;
     lob_handler_ = nullptr;

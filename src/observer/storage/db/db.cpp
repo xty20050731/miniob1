@@ -13,7 +13,7 @@ See the Mulan PSL v2 for more details. */
 //
 
 #include "storage/db/db.h"
-
+#include <system_error>
 #include <fcntl.h>
 #include <sys/stat.h>
 
@@ -173,6 +173,71 @@ RC Db::create_table(const char *table_name, span<const AttrInfoSqlNode> attribut
 
   opened_tables_[table_name] = table;
   LOG_INFO("Create table success. table name=%s, table_id:%d", table_name, table_id);
+  return RC::SUCCESS;
+}
+
+RC Db::drop_table(const char *table_name)
+{
+  if (table_name == nullptr || common::is_blank(table_name)) {
+    return RC::INVALID_ARGUMENT;
+  }
+
+  auto iter = opened_tables_.find(table_name);
+  if (iter == opened_tables_.end()) {
+    LOG_WARN("Table does not exist: %s", table_name);
+    return RC::SCHEMA_TABLE_NOT_EXIST;
+  }
+
+  Table *table = iter->second;
+
+  // 先同步表数据
+  RC rc = table->sync();
+  if (rc != RC::SUCCESS) {
+    LOG_ERROR("Failed to sync table before drop: %s", table_name);
+    return rc;
+  }
+
+  // 在销毁 Table 对象之前收集所有文件路径
+  vector<string> files;
+
+  files.emplace_back(table_meta_file(path_.c_str(), table_name));
+  files.emplace_back(table_data_file(path_.c_str(), table_name));
+  files.emplace_back(table_lob_file(path_.c_str(), table_name));
+
+  const TableMeta &meta = table->table_meta();
+  for (int i = 0; i < meta.index_num(); i++) {
+    const IndexMeta *index_meta = meta.index(i);
+    if (index_meta != nullptr) {
+      files.emplace_back(table_index_file(path_.c_str(), table_name, index_meta->name()));
+    }
+  }
+
+  // 先从内存管理中移除表，再销毁表对象，关闭文件句柄
+  opened_tables_.erase(iter);
+  delete table;
+  table = nullptr;
+
+  // 删除磁盘文件。元数据文件放在最后删除
+  for (size_t i = 1; i < files.size(); i++) {
+    std::error_code ec;
+    filesystem::remove(files[i], ec);
+    if (ec) {
+      LOG_ERROR("Failed to remove table file: %s, error: %s",
+          files[i].c_str(), ec.message().c_str());
+      return RC::INTERNAL;
+    }
+  }
+
+  // 最后删除表元数据
+  std::error_code ec;
+  filesystem::remove(files[0], ec);
+  if (ec) {
+    LOG_ERROR("Failed to remove table meta file: %s, error: %s",
+        files[0].c_str(), ec.message().c_str());
+    return RC::INTERNAL;
+  }
+
+  LOG_INFO("Drop table success: %s", table_name);
   return RC::SUCCESS;
 }
 

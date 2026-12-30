@@ -29,9 +29,13 @@ RC CharType::set_value_from_str(Value &val, const string &data) const
 RC CharType::cast_to(const Value &val, AttrType type, Value &result) const
 {
   switch (type) {
-    default: return RC::UNIMPLEMENTED;
+    case AttrType::CHARS: {
+      result.set_string(val.data(), val.length());
+      return RC::SUCCESS;
+    }
+    default:
+      return RC::UNIMPLEMENTED;
   }
-  return RC::SUCCESS;
 }
 
 int CharType::cast_cost(AttrType type)

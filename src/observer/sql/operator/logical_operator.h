@@ -36,8 +36,9 @@ enum class LogicalOperatorType
   PREDICATE,   ///< 过滤，就是谓词
   PROJECTION,  ///< 投影，就是select
   JOIN,        ///< 连接
-  INSERT,      ///< 插入
+   INSERT,      ///< 插入
   DELETE,      ///< 删除，删除可能会有子查询
+  UPDATE,      ///< 更新
   EXPLAIN,     ///< 查看执行计划
   GROUP_BY,    ///< 分组
 };

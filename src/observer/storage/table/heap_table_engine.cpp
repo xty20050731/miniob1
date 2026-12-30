@@ -341,3 +341,73 @@ RC HeapTableEngine::open()
   }
   return rc;
 }
+
+RC HeapTableEngine::update_record_with_trx(
+    const Record &old_record, const Record &new_record, Trx *trx)
+{
+  if (old_record.data() == nullptr || new_record.data() == nullptr ||
+      old_record.len() != new_record.len()) {
+    return RC::INVALID_ARGUMENT;
+  }
+  (void)trx;
+  const RID &rid = old_record.rid();
+
+  // 先删除旧索引项
+  RC rc = delete_entry_of_indexes(
+      old_record.data(), rid, true);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
+
+  // 再插入新索引项
+  rc = insert_entry_of_indexes(new_record.data(), rid);
+  if (rc != RC::SUCCESS) {
+    // 新索引插入失败，恢复旧索引
+    RC rollback_rc = delete_entry_of_indexes(
+        new_record.data(), rid, false);
+
+    if (rollback_rc != RC::SUCCESS) {
+      LOG_ERROR("failed to rollback new index entries. rc=%s",
+          strrc(rollback_rc));
+    }
+
+    rollback_rc = insert_entry_of_indexes(
+        old_record.data(), rid);
+
+    if (rollback_rc != RC::SUCCESS) {
+      LOG_ERROR("failed to restore old index entries. rc=%s",
+          strrc(rollback_rc));
+    }
+
+    return rc;
+  }
+
+  // 更新数据页中的记录
+  rc = record_handler_->visit_record(rid, [&](Record &record) {
+    memcpy(record.data(), new_record.data(), new_record.len());
+    return true;
+  });
+
+  if (rc != RC::SUCCESS) {
+    // 数据更新失败，恢复索引
+    RC rollback_rc = delete_entry_of_indexes(
+        new_record.data(), rid, false);
+
+    if (rollback_rc != RC::SUCCESS) {
+      LOG_ERROR("failed to rollback new index entries. rc=%s",
+          strrc(rollback_rc));
+    }
+
+    rollback_rc = insert_entry_of_indexes(
+        old_record.data(), rid);
+
+    if (rollback_rc != RC::SUCCESS) {
+      LOG_ERROR("failed to restore old index entries. rc=%s",
+          strrc(rollback_rc));
+    }
+
+    return rc;
+  }
+
+  return RC::SUCCESS;
+}

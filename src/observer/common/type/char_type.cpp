@@ -26,6 +26,7 @@ RC CharType::set_value_from_str(Value &val, const string &data) const
   return RC::SUCCESS;
 }
 
+
 RC CharType::cast_to(const Value &val, AttrType type, Value &result) const
 {
   switch (type) {
@@ -33,16 +34,26 @@ RC CharType::cast_to(const Value &val, AttrType type, Value &result) const
       result.set_string(val.data(), val.length());
       return RC::SUCCESS;
     }
+    case AttrType::DATES: {
+      string date_str(val.data(), val.length());
+      return DataType::type_instance(AttrType::DATES)->set_value_from_str(result, date_str);
+    }
     default:
       return RC::UNIMPLEMENTED;
   }
 }
+
 
 int CharType::cast_cost(AttrType type)
 {
   if (type == AttrType::CHARS) {
     return 0;
   }
+
+  if (type == AttrType::DATES) {
+    return 1;
+  }
+
   return INT32_MAX;
 }
 

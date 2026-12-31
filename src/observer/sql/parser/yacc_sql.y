@@ -600,6 +600,10 @@ aggregate_expression:
       $$ = create_aggregate_expression($1, $3, sql_string, &@$);
       static_cast<UnboundAggregateExpr *>($$)->set_has_extra_argument(true);
     }
+    | ID LBRACE RBRACE {
+      $$ = create_aggregate_expression($1, nullptr, sql_string, &@$);
+      static_cast<UnboundAggregateExpr *>($$)->set_has_extra_argument(true);
+    }
     ;
 
 rel_attr:

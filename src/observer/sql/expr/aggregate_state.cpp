@@ -1,3 +1,4 @@
+
 /* Copyright (c) 2021 OceanBase and/or its affiliates. All rights reserved.
 miniob is licensed under Mulan PSL v2.
 You can use this software according to the terms and conditions of the Mulan PSL v2.
@@ -14,6 +15,7 @@ See the Mulan PSL v2 for more details. */
 #ifdef USE_SIMD
 #include "common/math/simd_util.h"
 #endif
+
 template <typename T>
 void SumState<T>::update(const T *values, int size)
 {
@@ -25,7 +27,7 @@ void SumState<T>::update(const T *values, int size)
   }
 #else
   for (int i = 0; i < size; ++i) {
- 	  value += values[i];
+    value += values[i];
   }
 #endif
 }
@@ -34,7 +36,7 @@ template <typename T>
 void AvgState<T>::update(const T *values, int size)
 {
   for (int i = 0; i < size; ++i) {
- 	  value += values[i];
+    value += values[i];
   }
   count += size;
 }
@@ -45,9 +47,10 @@ void CountState<T>::update(const T *values, int size)
   value += size;
 }
 
-void* create_aggregate_state(AggregateExpr::Type aggr_type, AttrType attr_type)
+void *create_aggregate_state(AggregateExpr::Type aggr_type, AttrType attr_type)
 {
-  void* state_ptr = nullptr;
+  void *state_ptr = nullptr;
+
   if (aggr_type == AggregateExpr::Type::SUM) {
     if (attr_type == AttrType::INTS) {
       state_ptr = malloc(sizeof(SumState<int>));
@@ -71,40 +74,52 @@ void* create_aggregate_state(AggregateExpr::Type aggr_type, AttrType attr_type)
     } else {
       LOG_WARN("unsupported aggregate value type");
     }
+  } else if (aggr_type == AggregateExpr::Type::MAX) {
+    state_ptr = malloc(sizeof(MaxState));
+    new (state_ptr) MaxState();
+  } else if (aggr_type == AggregateExpr::Type::MIN) {
+    state_ptr = malloc(sizeof(MinState));
+    new (state_ptr) MinState();
   } else {
     LOG_WARN("unsupported aggregator type");
   }
+
   return state_ptr;
 }
 
-RC aggregate_state_update_by_value(void *state, AggregateExpr::Type aggr_type, AttrType attr_type, const Value& val)
+RC aggregate_state_update_by_value(
+    void *state, AggregateExpr::Type aggr_type, AttrType attr_type, const Value &val)
 {
-  RC rc = RC::SUCCESS;
   if (aggr_type == AggregateExpr::Type::SUM) {
     if (attr_type == AttrType::INTS) {
-      static_cast<SumState<int>*>(state)->update(val.get_int());
+      static_cast<SumState<int> *>(state)->update(val.get_int());
     } else if (attr_type == AttrType::FLOATS) {
-      static_cast<SumState<float>*>(state)->update(val.get_float());
+      static_cast<SumState<float> *>(state)->update(val.get_float());
     } else {
       LOG_WARN("unsupported aggregate value type");
       return RC::UNIMPLEMENTED;
     }
   } else if (aggr_type == AggregateExpr::Type::COUNT) {
-    static_cast<CountState<int>*>(state)->update(1);
+    static_cast<CountState<int> *>(state)->update(1);
   } else if (aggr_type == AggregateExpr::Type::AVG) {
     if (attr_type == AttrType::INTS) {
-      static_cast<AvgState<int>*>(state)->update(val.get_int());
+      static_cast<AvgState<int> *>(state)->update(val.get_int());
     } else if (attr_type == AttrType::FLOATS) {
-      static_cast<AvgState<float>*>(state)->update(val.get_float());
+      static_cast<AvgState<float> *>(state)->update(val.get_float());
     } else {
       LOG_WARN("unsupported aggregate value type");
       return RC::UNIMPLEMENTED;
     }
+  } else if (aggr_type == AggregateExpr::Type::MAX) {
+    static_cast<MaxState *>(state)->update(val);
+  } else if (aggr_type == AggregateExpr::Type::MIN) {
+    static_cast<MinState *>(state)->update(val);
   } else {
     LOG_WARN("unsupported aggregator type");
     return RC::UNIMPLEMENTED;
   }
-  return rc;
+
+  return RC::SUCCESS;
 }
 
 template <class STATE, typename T>
@@ -115,10 +130,12 @@ void append_to_column(void *state, Column &column)
   column.append_one((char *)&res);
 }
 
-RC finialize_aggregate_state(void *state, AggregateExpr::Type aggr_type, AttrType attr_type, Column& col)
+RC finialize_aggregate_state(
+    void *state, AggregateExpr::Type aggr_type, AttrType attr_type, Column &col)
 {
   RC rc = RC::SUCCESS;
-  if ( aggr_type == AggregateExpr::Type::SUM) {
+
+  if (aggr_type == AggregateExpr::Type::SUM) {
     if (attr_type == AttrType::INTS) {
       append_to_column<SumState<int>, int>(state, col);
     } else if (attr_type == AttrType::FLOATS) {
@@ -137,11 +154,22 @@ RC finialize_aggregate_state(void *state, AggregateExpr::Type aggr_type, AttrTyp
     } else {
       rc = RC::UNIMPLEMENTED;
       LOG_WARN("unsupported aggregate value type");
-    }// 
+    }
+  } else if (aggr_type == AggregateExpr::Type::MAX) {
+    const Value &value = static_cast<MaxState *>(state)->finalize();
+    if (value.attr_type() != AttrType::UNDEFINED) {
+      rc = col.append_value(value);
+    }
+  } else if (aggr_type == AggregateExpr::Type::MIN) {
+    const Value &value = static_cast<MinState *>(state)->finalize();
+    if (value.attr_type() != AttrType::UNDEFINED) {
+      rc = col.append_value(value);
+    }
   } else {
     rc = RC::UNIMPLEMENTED;
     LOG_WARN("unsupported aggregator type");
   }
+
   return rc;
 }
 
@@ -149,13 +177,15 @@ template <class STATE, typename T>
 void update_aggregate_state(void *state, const Column &column)
 {
   STATE *state_ptr = reinterpret_cast<STATE *>(state);
-  T *    data      = (T *)column.data();
+  T *data = (T *)column.data();
   state_ptr->update(data, column.count());
 }
 
-RC aggregate_state_update_by_column(void *state, AggregateExpr::Type aggr_type, AttrType attr_type, Column& col)
+RC aggregate_state_update_by_column(
+    void *state, AggregateExpr::Type aggr_type, AttrType attr_type, Column &col)
 {
   RC rc = RC::SUCCESS;
+
   if (aggr_type == AggregateExpr::Type::SUM) {
     if (attr_type == AttrType::INTS) {
       update_aggregate_state<SumState<int>, int>(state, col);
@@ -176,10 +206,21 @@ RC aggregate_state_update_by_column(void *state, AggregateExpr::Type aggr_type, 
       LOG_WARN("unsupported aggregate value type");
       rc = RC::UNIMPLEMENTED;
     }
+  } else if (aggr_type == AggregateExpr::Type::MAX) {
+    MaxState *state_ptr = static_cast<MaxState *>(state);
+    for (int i = 0; i < col.count(); i++) {
+      state_ptr->update(col.get_value(i));
+    }
+  } else if (aggr_type == AggregateExpr::Type::MIN) {
+    MinState *state_ptr = static_cast<MinState *>(state);
+    for (int i = 0; i < col.count(); i++) {
+      state_ptr->update(col.get_value(i));
+    }
   } else {
     LOG_WARN("unsupported aggregator type");
     rc = RC::UNIMPLEMENTED;
   }
+
   return rc;
 }
 

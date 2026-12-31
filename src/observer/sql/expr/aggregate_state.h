@@ -60,9 +60,50 @@ public:
   }
 };
 
+class MaxState
+{
+public:
+  void update(const Value &value)
+  {
+    if (value_.attr_type() == AttrType::UNDEFINED || value.compare(value_) > 0) {
+      if (value.attr_type() == AttrType::CHARS) {
+        value_.set_string(value.data(), value.length());
+      } else {
+        value_ = value;
+      }
+    }
+  }
+
+  const Value &finalize() const { return value_; }
+
+private:
+  Value value_;
+};
+
+class MinState
+{
+public:
+  void update(const Value &value)
+  {
+    if (value_.attr_type() == AttrType::UNDEFINED || value.compare(value_) < 0) {
+      if (value.attr_type() == AttrType::CHARS) {
+        value_.set_string(value.data(), value.length());
+      } else {
+        value_ = value;
+      }
+    }
+  }
+
+  const Value &finalize() const { return value_; }
+
+private:
+  Value value_;
+};
+
 void *create_aggregate_state(AggregateExpr::Type aggr_type, AttrType attr_type);
 
 RC aggregate_state_update_by_value(void *state, AggregateExpr::Type aggr_type, AttrType attr_type, const Value &val);
 RC aggregate_state_update_by_column(void *state, AggregateExpr::Type aggr_type, AttrType attr_type, Column &col);
 
 RC finialize_aggregate_state(void *state, AggregateExpr::Type aggr_type, AttrType attr_type, Column &col);
+

@@ -450,12 +450,17 @@ public:
 
   unique_ptr<Expression> copy() const override
   {
-    return make_unique<UnboundAggregateExpr>(aggregate_name_.c_str(), child_->copy());
+    auto expr = make_unique<UnboundAggregateExpr>(aggregate_name_.c_str(), child_->copy());
+    expr->set_has_extra_argument(has_extra_argument_);
+    return expr;
   }
 
   const char *aggregate_name() const { return aggregate_name_.c_str(); }
 
   unique_ptr<Expression> &child() { return child_; }
+
+  void set_has_extra_argument(bool value) { has_extra_argument_ = value; }
+  bool has_extra_argument() const { return has_extra_argument_; }
 
   RC       get_value(const Tuple &tuple, Value &value) const override { return RC::INTERNAL; }
   AttrType value_type() const override { return child_->value_type(); }
@@ -463,6 +468,7 @@ public:
 private:
   string                 aggregate_name_;
   unique_ptr<Expression> child_;
+  bool                   has_extra_argument_ = false;
 };
 
 class AggregateExpr : public Expression

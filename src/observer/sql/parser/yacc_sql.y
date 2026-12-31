@@ -596,6 +596,10 @@ aggregate_expression:
     ID LBRACE expression RBRACE {
       $$ = create_aggregate_expression($1, $3, sql_string, &@$);
     }
+    | ID LBRACE expression COMMA expression RBRACE {
+      $$ = create_aggregate_expression($1, $3, sql_string, &@$);
+      static_cast<UnboundAggregateExpr *>($$)->set_has_extra_argument(true);
+    }
     ;
 
 rel_attr:

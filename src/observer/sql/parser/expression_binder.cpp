@@ -408,6 +408,10 @@ RC ExpressionBinder::bind_aggregate_expression(
 
   auto unbound_aggregate_expr = static_cast<UnboundAggregateExpr *>(expr.get());
   const char *aggregate_name = unbound_aggregate_expr->aggregate_name();
+  if (unbound_aggregate_expr->has_extra_argument()) {
+    LOG_WARN("aggregate function accepts only one argument");
+    return RC::INVALID_ARGUMENT;
+  }
   AggregateExpr::Type aggregate_type;
   RC rc = AggregateExpr::type_from_string(aggregate_name, aggregate_type);
   if (OB_FAIL(rc)) {

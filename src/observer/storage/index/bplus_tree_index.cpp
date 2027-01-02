@@ -16,6 +16,7 @@ See the Mulan PSL v2 for more details. */
 #include "common/log/log.h"
 #include "storage/table/table.h"
 #include "storage/db/db.h"
+#include <list>
 
 BplusTreeIndex::~BplusTreeIndex() noexcept { close(); }
 
@@ -82,7 +83,23 @@ RC BplusTreeIndex::close()
 
 RC BplusTreeIndex::insert_entry(const char *record, const RID *rid)
 {
-  return index_handler_.insert_entry(record + field_meta_.offset(), rid);
+  const char *key = record + field_meta_.offset();
+
+  // 唯一索引：插入前检查是否已经存在相同的字段值
+  if (index_meta_.is_unique()) {
+    list<RID> rids;
+
+    RC rc = index_handler_.get_entry(key, field_meta_.len(), rids);
+    if (rc != RC::SUCCESS) {
+      return rc;
+    }
+
+    if (!rids.empty()) {
+      return RC::RECORD_DUPLICATE_KEY;
+    }
+  }
+
+  return index_handler_.insert_entry(key, rid);
 }
 
 RC BplusTreeIndex::delete_entry(const char *record, const RID *rid)

@@ -14,6 +14,7 @@ See the Mulan PSL v2 for more details. */
 #include "storage/index/bplus_tree_index.h"
 #include "storage/common/meta_util.h"
 #include "storage/db/db.h"
+#include <cstdio>
 
 
 HeapTableEngine::~HeapTableEngine()
@@ -122,39 +123,67 @@ RC HeapTableEngine::get_chunk_scanner(ChunkFileScanner &scanner, Trx *trx, ReadW
   return rc;
 }
 
-RC HeapTableEngine::create_index(Trx *trx, const FieldMeta *field_meta, const char *index_name)
+RC HeapTableEngine::create_index(Trx *trx, const FieldMeta *field_meta, const char *index_name, bool unique)
 {
   if (common::is_blank(index_name) || nullptr == field_meta) {
-    LOG_INFO("Invalid input arguments, table name is %s, index_name is blank or attribute_name is blank", table_meta_->name());
+    LOG_INFO("Invalid input arguments, table name is %s, index_name is blank or attribute_name is blank",
+             table_meta_->name());
     return RC::INVALID_ARGUMENT;
   }
 
   IndexMeta new_index_meta;
-
-  RC rc = new_index_meta.init(index_name, *field_meta);
+  RC rc = new_index_meta.init(index_name, *field_meta, unique);
   if (rc != RC::SUCCESS) {
-    LOG_INFO("Failed to init IndexMeta in table:%s, index_name:%s, field_name:%s", 
+    LOG_INFO("Failed to init IndexMeta in table:%s, index_name:%s, field_name:%s",
              table_meta_->name(), index_name, field_meta->name());
     return rc;
   }
 
-  // 创建索引相关数据
-  BplusTreeIndex *index      = new BplusTreeIndex();
-  string          index_file = table_index_file(db_->path().c_str(), table_meta_->name(), index_name);
+  BplusTreeIndex *index = new BplusTreeIndex();
+  string index_file = table_index_file(db_->path().c_str(), table_meta_->name(), index_name);
 
   rc = index->create(table_, index_file.c_str(), new_index_meta, *field_meta);
   if (rc != RC::SUCCESS) {
     delete index;
-    LOG_ERROR("Failed to create bplus tree index. file name=%s, rc=%d:%s", index_file.c_str(), rc, strrc(rc));
+    LOG_ERROR("Failed to create bplus tree index. file name=%s, rc=%d:%s",
+              index_file.c_str(), rc, strrc(rc));
     return rc;
   }
 
-  // 遍历当前的所有数据，插入这个索引
+  // 统一清理失败时创建的资源
   RecordScanner *scanner = nullptr;
+  bool index_file_created = true;
+
+  string tmp_file = table_meta_file(db_->path().c_str(), table_meta_->name()) + ".tmp";
+
+  auto cleanup = [&]() {
+    if (scanner != nullptr) {
+      scanner->close_scan();
+      delete scanner;
+      scanner = nullptr;
+    }
+
+    if (index != nullptr) {
+      delete index;  // 析构函数会关闭 B+Tree 文件
+      index = nullptr;
+    }
+
+    if (index_file_created) {
+      if (std::remove(index_file.c_str()) != 0 && errno != ENOENT) {
+        LOG_WARN("Failed to remove index file %s, errno=%d:%s",
+                 index_file.c_str(), errno, strerror(errno));
+      }
+    }
+
+    std::remove(tmp_file.c_str());
+  };
+
+  // 扫描现有记录，建立索引
   rc = get_record_scanner(scanner, trx, ReadWriteMode::READ_ONLY);
   if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to create scanner while creating index. table=%s, index=%s, rc=%s", 
+    LOG_WARN("failed to create scanner while creating index. table=%s, index=%s, rc=%s",
              table_meta_->name(), index_name, strrc(rc));
+    cleanup();
     return rc;
   }
 
@@ -164,63 +193,80 @@ RC HeapTableEngine::create_index(Trx *trx, const FieldMeta *field_meta, const ch
     if (rc != RC::SUCCESS) {
       LOG_WARN("failed to insert record into index while creating index. table=%s, index=%s, rc=%s",
                table_meta_->name(), index_name, strrc(rc));
+      cleanup();
       return rc;
     }
   }
-  if (RC::RECORD_EOF == rc) {
-    rc = RC::SUCCESS;
-  } else {
-    LOG_WARN("failed to insert record into index while creating index. table=%s, index=%s, rc=%s",
+
+  if (rc != RC::RECORD_EOF) {
+    LOG_WARN("failed to scan records while creating index. table=%s, index=%s, rc=%s",
              table_meta_->name(), index_name, strrc(rc));
+    cleanup();
     return rc;
   }
+
   scanner->close_scan();
   delete scanner;
-  LOG_INFO("inserted all records into new index. table=%s, index=%s", table_meta_->name(), index_name);
+  scanner = nullptr;
 
-  indexes_.push_back(index);
+  LOG_INFO("inserted all records into new index. table=%s, index=%s",
+           table_meta_->name(), index_name);
 
-  /// 接下来将这个索引放到表的元数据中
+  // 先准备新的元数据
   TableMeta new_table_meta(*table_meta_);
   rc = new_table_meta.add_index(new_index_meta);
   if (rc != RC::SUCCESS) {
-    LOG_ERROR("Failed to add index (%s) on table (%s). error=%d:%s", index_name, table_meta_->name(), rc, strrc(rc));
+    LOG_ERROR("Failed to add index (%s) on table (%s). error=%d:%s",
+              index_name, table_meta_->name(), rc, strrc(rc));
+    cleanup();
     return rc;
   }
 
-  /// 内存中有一份元数据，磁盘文件也有一份元数据。修改磁盘文件时，先创建一个临时文件，写入完成后再rename为正式文件
-  /// 这样可以防止文件内容不完整
-  // 创建元数据临时文件
-  string  tmp_file = table_meta_file(db_->path().c_str(), table_meta_->name()) + ".tmp";
+  // 写入临时元数据文件
   fstream fs;
   fs.open(tmp_file, ios_base::out | ios_base::binary | ios_base::trunc);
   if (!fs.is_open()) {
-    LOG_ERROR("Failed to open file for write. file name=%s, errmsg=%s", tmp_file.c_str(), strerror(errno));
-    return RC::IOERR_OPEN;  // 创建索引中途出错，要做还原操作
+    LOG_ERROR("Failed to open file for write. file name=%s, errmsg=%s",
+              tmp_file.c_str(), strerror(errno));
+    cleanup();
+    return RC::IOERR_OPEN;
   }
+
   if (new_table_meta.serialize(fs) < 0) {
-    LOG_ERROR("Failed to dump new table meta to file: %s. sys err=%d:%s", tmp_file.c_str(), errno, strerror(errno));
+    LOG_ERROR("Failed to dump new table meta to file: %s. sys err=%d:%s",
+              tmp_file.c_str(), errno, strerror(errno));
+    fs.close();
+    cleanup();
     return RC::IOERR_WRITE;
   }
+
   fs.close();
 
-  // 覆盖原始元数据文件
+  // 原子替换正式元数据文件
   string meta_file = table_meta_file(db_->path().c_str(), table_meta_->name());
 
   int ret = rename(tmp_file.c_str(), meta_file.c_str());
   if (ret != 0) {
-    LOG_ERROR("Failed to rename tmp meta file (%s) to normal meta file (%s) while creating index (%s) on table (%s). "
+    LOG_ERROR("Failed to rename tmp meta file (%s) to normal meta file (%s). "
               "system error=%d:%s",
-              tmp_file.c_str(), meta_file.c_str(), index_name, table_meta_->name(), errno, strerror(errno));
+              tmp_file.c_str(), meta_file.c_str(), errno, strerror(errno));
+    cleanup();
     return RC::IOERR_WRITE;
   }
 
+  // 元数据持久化成功后，再更新内存状态
   table_meta_->swap(new_table_meta);
+  indexes_.push_back(index);
 
-  LOG_INFO("Successfully added a new index (%s) on the table (%s)", index_name, table_meta_->name());
-  return rc;
+  // 索引资源现在由 indexes_ 管理，不能再清理
+  index = nullptr;
+  index_file_created = false;
+
+  LOG_INFO("Successfully added a new index (%s) on the table (%s)",
+           index_name, table_meta_->name());
+
+  return RC::SUCCESS;
 }
-
 RC HeapTableEngine::insert_entry_of_indexes(const char *record, const RID &rid)
 {
   RC rc = RC::SUCCESS;

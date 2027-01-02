@@ -100,6 +100,8 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         AND
         SET
         ON
+        INNER
+        JOIN
         LOAD
         DATA
         INFILE
@@ -134,7 +136,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   vector<vector<Value>> *                    values_list;
   vector<ConditionSqlNode> *                 condition_list;
   vector<RelAttrSqlNode> *                   rel_attr_list;
-  vector<string> *                           relation_list;
+  FromSqlNode *                              from_clause;
   vector<string> *                           key_list;
   char *                                     cstring;
   int                                        number;
@@ -151,7 +153,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %destructor { delete $$; } <values_list>
 %destructor { delete $$; } <condition_list>
 // %destructor { delete $$; } <rel_attr_list>
-%destructor { delete $$; } <relation_list>
+%destructor { delete $$; } <from_clause>
 %destructor { delete $$; } <key_list>
 
 %token <number> NUMBER
@@ -177,7 +179,8 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <cstring>             storage_format
 %type <key_list>            primary_key
 %type <key_list>            attr_list
-%type <relation_list>       rel_list
+%type <from_clause>         from_clause
+%type <condition_list>      join_condition_list
 %type <expression>          expression
 %type <expression>          aggregate_expression
 %type <expression_list>     expression_list
@@ -503,22 +506,30 @@ update_stmt:      /*  update 语句的语法解析树*/
       }
     }
     ;
-select_stmt:        /*  select 语句的语法解析树*/
-    SELECT expression_list FROM rel_list where group_by
+select_stmt:        /* select 语句的语法解析树 */
+    SELECT expression_list FROM from_clause where group_by
     {
       $$ = new ParsedSqlNode(SCF_SELECT);
+
       if ($2 != nullptr) {
         $$->selection.expressions.swap(*$2);
         delete $2;
       }
 
       if ($4 != nullptr) {
-        $$->selection.relations.swap(*$4);
+        $$->selection.relations.swap($4->relations);
+
+        $$->selection.conditions.swap($4->conditions);
+
         delete $4;
       }
 
       if ($5 != nullptr) {
-        $$->selection.conditions.swap(*$5);
+        $$->selection.conditions.insert(
+            $$->selection.conditions.end(),
+            $5->begin(),
+            $5->end());
+
         delete $5;
       }
 
@@ -623,22 +634,42 @@ relation:
       $$ = $1;
     }
     ;
-rel_list:
+from_clause:
     relation {
-      $$ = new vector<string>();
-      $$->push_back($1);
+      $$ = new FromSqlNode();
+      $$->relations.push_back($1);
     }
-    | relation COMMA rel_list {
-      if ($3 != nullptr) {
-        $$ = $3;
-      } else {
-        $$ = new vector<string>;
-      }
+    | from_clause COMMA relation {
+      $$ = $1;
+      $$->relations.push_back($3);
+    }
+    | from_clause INNER JOIN relation ON join_condition_list {
+      $$ = $1;
+      $$->relations.push_back($4);
 
-      $$->insert($$->begin(), $1);
+      if ($6 != nullptr) {
+        $$->conditions.insert(
+            $$->conditions.end(),
+            $6->begin(),
+            $6->end());
+
+        delete $6;
+      }
     }
     ;
 
+join_condition_list:
+    condition {
+      $$ = new vector<ConditionSqlNode>();
+      $$->push_back(*$1);
+      delete $1;
+    }
+    | condition AND join_condition_list {
+      $$ = $3;
+      $$->insert($$->begin(), *$1);
+      delete $1;
+    }
+    ;
 where:
     /* empty */
     {
